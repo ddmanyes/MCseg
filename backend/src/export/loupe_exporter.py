@@ -20,7 +20,10 @@ from __future__ import annotations
 import gzip
 import json
 import logging
-import platform
+import errno
+import os
+import subprocess
+import tempfile
 import random
 import shutil
 from pathlib import Path
@@ -28,6 +31,8 @@ from typing import Optional
 
 import anndata
 import scanpy as sc
+
+from backend.src.export import LoupeSetupError
 
 logger = logging.getLogger("pipeline.export.loupe")
 
@@ -102,23 +107,20 @@ class LoupeExporter:
         # 3. 前處理 AnnData（分類欄位、obs_names 替換）
         adata = self._prepare_adata(adata, barcodes)
 
-        # 4. 建立 .cloupe
-        self._create_cloupe(adata, output_cloupe)
-
-        # 5. 產生 GeoJSON（串流讀取，不撐爆記憶體）
-        if self.poly_json_path and self.poly_json_path.exists():
-            self._create_geojson(
-                original_id_to_barcode=original_id_to_barcode,
-                output_geojson=output_geojson,
-            )
-        else:
-            logger.warning(
-                f"多邊形 JSON 不存在或未提供：{self.poly_json_path}，跳過 GeoJSON 輸出。"
-            )
+        # Validate both files before replacing a previous export.
+        with tempfile.TemporaryDirectory(dir=output_dir) as staging:
+            bundle = Path(staging) / output_cloupe.name
+            regions = Path(staging) / output_geojson.name
+            if self.poly_json_path and self.poly_json_path.exists():
+                self._create_geojson(original_id_to_barcode, regions)
+            self._create_cloupe(adata, bundle)
+            bundle.replace(output_cloupe)
+            if regions.exists():
+                regions.replace(output_geojson)
 
         logger.info("=== Loupe Browser 匯出完成 ===")
         logger.info(f"1. 開啟 Loupe Browser，載入：{output_cloupe}")
-        if output_geojson.exists():
+        if self.poly_json_path and self.poly_json_path.exists() and output_geojson.exists():
             logger.info(
                 f"2. Tools → Import Custom Region → {output_geojson}"
             )
@@ -163,7 +165,7 @@ class LoupeExporter:
 
         優先順序：
         1. 從白名單檔案讀取
-        2. 白名單不足時隨機取樣補齊
+        2. 白名單不足時拒絕重複分配
         3. 白名單不存在時自動生成假條碼
 
         Returns
@@ -184,26 +186,23 @@ class LoupeExporter:
                 barcodes = [f"{valid_barcodes[i]}-1" for i in range(num_cells)]
                 logger.info(f"從白名單取用 {num_cells} 個條碼。")
             else:
-                # 白名單不足，隨機取樣（含重複）
-                logger.warning(
-                    f"細胞數（{num_cells}）超過白名單長度（{len(valid_barcodes)}），隨機取樣補齊。"
-                )
-                random.seed(42)
-                barcodes = [
-                    f"{random.choice(valid_barcodes)}-1" for _ in range(num_cells)
-                ]
+                raise ValueError("10X 白名單不足，無法為所有細胞分配唯一條碼")
         else:
             logger.warning(
                 f"白名單不存在：{self.whitelist_path}，自動生成假條碼。"
             )
             barcodes = _generate_fake_barcodes(num_cells)
 
+        if len(set(barcodes)) != num_cells or not adata.obs_names.is_unique:
+            raise ValueError("細胞 ID 或條碼重複")
         original_id_to_barcode = {
             orig: bc for orig, bc in zip(adata.obs_names, barcodes)
         }
         # Merge 模式：obs_names 為 "{roi}__cell_{N}"，GeoJSON full_id 為 "{roi}__{N}"
         # 補上別名映射確保 GeoJSON 能正確對應條碼
         for orig, bc in list(original_id_to_barcode.items()):
+            if orig.startswith("cell_") and orig[5:].isdigit():
+                original_id_to_barcode.setdefault(orig[5:], bc)
             if "__cell_" in orig:
                 parts = orig.split("__cell_", 1)
                 if len(parts) == 2:
@@ -247,48 +246,41 @@ class LoupeExporter:
         """呼叫 loupepy 建立 .cloupe 檔案。"""
         import loupepy
 
-        logger.info("初始化 Loupe Converter 環境...")
-        loupepy.setup()
+        from loupepy.setup import _get_install_path
+        from backend.src.utils.counts import raw_counts
 
-        loupe_path: Optional[str] = None
-
-        # Windows 環境：找 loupe_converter.exe
-        if platform.system() == "Windows":
-            import os
-
-            default_path = os.path.join(
-                os.environ.get("APPDATA", ""), "loupe_converter"
+        converter = _get_install_path() / "loupe_converter"
+        if os.name == "nt" and not converter.is_file():
+            converter = converter.with_suffix(".exe")
+        if not converter.is_file():
+            raise LoupeSetupError(
+                "尚未安裝 Loupe Converter，請先在終端機執行 "
+                "uv run python -c 'import loupepy; loupepy.setup()' 並確認授權"
             )
-            roaming_path = os.path.join(
-                os.environ.get("APPDATA", ""), "loupe_converter.exe"
-            )
-            if os.path.exists(default_path) and not os.path.exists(roaming_path):
-                try:
-                    shutil.copy(default_path, roaming_path)
-                except Exception:
-                    pass
-            if os.path.exists(roaming_path):
-                loupe_path = roaming_path
 
-        logger.info(f"建立 .cloupe 檔案（大型資料集耗時較長）：{output_cloupe}")
-        try:
-            if loupe_path:
-                loupepy.create_loupe_from_anndata(
-                    adata,
-                    output_cloupe=str(output_cloupe),
-                    loupe_converter_path=loupe_path,
-                    force=True,
+        # loupepy reads X even when a layer is requested. Generate H5 only,
+        # then invoke the converter without a shell and check a fresh output.
+        adata.X = raw_counts(adata)
+        with tempfile.TemporaryDirectory(dir=output_cloupe.parent) as work:
+            if os.name == "nt" and not converter.suffix:
+                converter = Path(shutil.copyfile(converter, Path(work) / "loupe_converter.exe"))
+            source = Path(work) / "input.h5"
+            target = Path(work) / "output.cloupe"
+            loupepy.create_loupe_from_anndata(
+                adata, tmp_file=str(source), test_mode=True, clean_tmp_file=False,
+            )
+            try:
+                subprocess.run(
+                    [str(converter), "create", f"--input={source}", f"--output={target}"],
+                    check=True,
                 )
-            else:
-                loupepy.create_loupe_from_anndata(
-                    adata,
-                    output_cloupe=str(output_cloupe),
-                    force=True,
-                )
-            logger.info(f".cloupe 建立成功：{output_cloupe}")
-        except Exception as exc:
-            logger.error(f".cloupe 建立失敗：{exc}")
-            raise
+            except OSError as exc:
+                if exc.errno in (errno.ENOEXEC, getattr(errno, "EBADARCH", 86)):
+                    raise LoupeSetupError("Loupe Converter 架構不符，Apple Silicon 請檢查 Rosetta 2") from exc
+                raise
+            if not target.is_file() or not target.stat().st_size:
+                raise RuntimeError("Loupe Converter 未產生有效的 .cloupe 檔案")
+            target.replace(output_cloupe)
 
     def _create_geojson(
         self,
@@ -312,14 +304,14 @@ class LoupeExporter:
         try:
             # 同時支援 .gz 壓縮和純文字 JSON
             if self.poly_json_path.name.endswith(".gz"):
-                f = gzip.open(self.poly_json_path, "rt", encoding="utf-8")
+                f = gzip.open(self.poly_json_path, "rb")
             else:
-                f = open(self.poly_json_path, "rt", encoding="utf-8")
+                f = open(self.poly_json_path, "rb")
 
             with f:
-                features = ijson.items(f, "features.item")
+                features = ijson.items(f, "features.item", use_float=True)
                 for feature in features:
-                    full_id = feature.get("properties", {}).get("full_id")
+                    full_id = str(feature.get("properties", {}).get("full_id", ""))
                     if full_id not in original_id_to_barcode:
                         continue
 
@@ -342,6 +334,8 @@ class LoupeExporter:
             logger.error(f"解析 JSON 資料錯誤：{exc}")
             raise
 
+        if not out_features:
+            raise ValueError("GeoJSON 沒有匹配的細胞邊界，請核對細胞 ID")
         out_geo = {"type": "FeatureCollection", "features": out_features}
         logger.info(f"寫出 GeoJSON：{output_geojson}（{len(out_features)} 個特徵）")
         with open(output_geojson, "w", encoding="utf-8") as f:
@@ -368,11 +362,11 @@ def _generate_fake_barcodes(n: int) -> list[str]:
             "無法保證唯一性"
         )
     bases = "ACGT"
-    random.seed(42)
+    rng = random.Random(42)
     barcodes: set[str] = set()
 
     while len(barcodes) < n:
-        bc = "".join(random.choices(bases, k=16))
+        bc = "".join(rng.choices(bases, k=16))
         barcodes.add(bc)
 
     return [f"{bc}-1" for bc in sorted(barcodes)[:n]]

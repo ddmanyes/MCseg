@@ -165,6 +165,12 @@ Transcript attribution maps bin centroids into image/mask coordinates and sums t
 
 Configuration lives in [`config/pipeline.yaml`](config/pipeline.yaml) and [`config/profiles/`](config/profiles/). Tissue profiles provide starting values; pipeline and runtime settings can override them. Review the final masks and effective parameters for each dataset.
 
+### ROI counting and export
+
+ROI counting uses the nearest pixel (ties to even) by default. To reproduce the archived CRC ROI 15 bin assignments, use the **archived mask** with `rna_counting.roi_coordinate_mode: floor` and `rna_counting.dilation_px: 0`. The coordinate option only affects ROI counting. Each ROI's `cellpose_cells.h5ad` records the effective settings in `uns["rna_counting"]`.
+
+Spatial expression plots, region summaries and browser exports use `layers["counts"]` when available. Otherwise `X` must contain nonnegative integer counts. For Loupe, run `uv run python -c "import loupepy; loupepy.setup()"` once in the project terminal and review the 10x license. The Intel macOS converter needs Rosetta 2 on Apple Silicon.
+
 ### Model implementation
 
 MCseg uses Cellpose **`cpsam`** for its multi-pass ensemble. The passes vary image representation, diameter, and cell-probability threshold rather than combining different model families. The seven-pass configuration consists of three diameter-based passes, one hematoxylin pass, and three additional `cpsam` passes. The [`_load_primary_model`](backend/src/segmentation/cellpose_runner.py) loader records the resolved model-weight path in the run log.

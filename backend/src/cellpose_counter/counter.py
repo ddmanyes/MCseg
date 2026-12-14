@@ -79,6 +79,7 @@ def count_rna_per_cell(
     roi_y_px: int,
     pixel_size_um: float = VISIUM_UM_PX,
     dilation_px: int = 0,
+    coordinate_mode: str = "round",
 ) -> "anndata.AnnData":
     """
     將 Visium HD 2µm bins 分配給 Cellpose 細胞，回傳 cells × genes AnnData。
@@ -90,6 +91,7 @@ def count_rna_per_cell(
     roi_x_px     : ROI 左上角 X（fullres px，來自 pipeline.yaml）
     roi_y_px     : ROI 左上角 Y（fullres px）
     pixel_size_um: fullres 像素尺寸（µm/px）
+    coordinate_mode: ROI-local pixel rounding (round or floor).
     dilation_px  : Cellpose 遮罩擴張像素數（0 = 不擴張）。
                    xenium_he_seg benchmark 顯示 6px（1.64 µm）可提升
                    bins 指派率 +5~8 pp，PQ 從 0.397 → 0.432（+9%）。
@@ -128,8 +130,11 @@ def count_rna_per_cell(
         raise ValueError("adata_002um.h5ad 缺少 obsm['spatial'] 與 obs 空間座標欄位")
 
     # ── 2. 換算至 ROI 局部像素座標 ───────────────────────────────────────
-    roi_col = (coords[:, 0] - roi_x_px).round().astype(int)   # x → col
-    roi_row = (coords[:, 1] - roi_y_px).round().astype(int)   # y → row
+    if coordinate_mode not in ("round", "floor"):
+        raise ValueError("coordinate_mode must be round or floor")
+    quantize = np.rint if coordinate_mode == "round" else np.floor
+    roi_col = quantize(coords[:, 0] - roi_x_px).astype(int)
+    roi_row = quantize(coords[:, 1] - roi_y_px).astype(int)
 
     # ── 3. 篩選有效範圍（在 ROI 內）──────────────────────────────────────
     valid = (
@@ -232,11 +237,15 @@ def count_rna_per_cell(
     result = ad.AnnData(X=X_cells, obs=obs, var=adata.var.copy())
 
     # obsm['spatial']：ROI 局部 µm 座標，[x_um, y_um]
+    result.uns["rna_counting"] = {
+        "coordinate_mode": coordinate_mode, "dilation_px": dilation_px,
+        "roi_x_px": roi_x_px, "roi_y_px": roi_y_px, "pixel_size_um": pixel_size_um,
+    }
     result.obsm["spatial"] = np.stack([cx_um, cy_um], axis=1)
 
     logger.info(
         f"  完成：{n_cells} 個細胞，"
-        f"中位 genes/cell = {np.median((X_cells > 0).sum(axis=1)).astype(int)}，"
+        f"中位 genes/cell = {int(np.median(np.asarray((X_cells > 0).sum(axis=1))))}，"
         f"中位 counts/cell = {int(np.median(np.array(X_cells.sum(axis=1)).ravel()))}"
     )
     return result
@@ -301,6 +310,7 @@ def run_counting_pipeline(config: dict, roi_name: Optional[str] = None):
             roi_y_px=roi_y_px,
             pixel_size_um=pixel_size_um,
             dilation_px=dilation_px,
+            coordinate_mode=config.get("rna_counting", {}).get("roi_coordinate_mode", "round"),
         )
 
         roi_dir.mkdir(parents=True, exist_ok=True)

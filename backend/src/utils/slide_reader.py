@@ -84,6 +84,8 @@ def _to_rgb(arr: np.ndarray) -> np.ndarray:
     arr = np.asarray(arr)
     if arr.ndim == 2:
         arr = np.repeat(arr[:, :, None], 3, axis=2)
+    elif arr.shape[2] == 1:
+        arr = np.repeat(arr, 3, axis=2)
     elif arr.shape[2] > 3:
         arr = arr[:, :, :3]
     return arr.astype(np.uint8, copy=False)

@@ -43,31 +43,16 @@ def read_strip_crop(
 
     with tifffile.TiffFile(str(tif_path)) as tf:
         page = tf.pages[0]
-        W   = page.imagewidth
-        H   = page.imagelength
-        rps = getattr(page, "rowsperstrip", 1) or 1
-        offsets_tag    = page.tags.get("StripOffsets")
-        bytecounts_tag = page.tags.get("StripByteCounts")
+        from backend.src.utils.slide_reader import _read_page_region, _to_rgb
 
-        x1 = min(W, x0 + w)
-        y1 = min(H, y0 + h)
-        s0 = y0 // rps
-        s1 = min(len(offsets_tag.value), (y1 + rps - 1) // rps)
-        offsets    = offsets_tag.value
-        bytecounts = bytecounts_tag.value
-
-    canvas = np.zeros(((s1 - s0) * rps, W, 3), dtype=np.uint8)
-    with open(str(tif_path), "rb") as fh:
-        for si in range(s0, s1):
-            if si >= len(offsets) or offsets[si] == 0:
-                continue
-            fh.seek(offsets[si])
-            raw = np.frombuffer(fh.read(bytecounts[si]), np.uint8)
-            if raw.size == rps * W * 3:
-                canvas[(si - s0) * rps:(si - s0 + 1) * rps] = raw.reshape(rps, W, 3)
-
-    local_y0 = y0 - s0 * rps
-    return canvas[local_y0:local_y0 + (y1 - y0), x0:x1]
+        if page.planarconfig == 2:
+            raise ValueError("Planar TIFF is not supported")
+        x1 = min(page.imagewidth, x0 + w)
+        y1 = min(page.imagelength, y0 + h)
+        if min(x0, y0) < 0 or x1 <= x0 or y1 <= y0:
+            raise ValueError("Invalid TIFF crop bounds")
+        crop = _read_page_region(tf.filehandle, page, x0, y0, x1, y1)
+        return _to_rgb(crop)
 
 
 class DZITileServer:

@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from backend.src.utils.config import load_config
 from backend.src.utils.constants import VISIUM_UM_PX
+from backend.src.utils.counts import raw_counts
 
 logger = logging.getLogger("pipeline.spatial")
 router = APIRouter()
@@ -184,7 +185,7 @@ def _get_expr(adata, genes: list[str]):
 
     stacked = []
     for gene in genes:
-        x = adata[:, gene].X
+        x = raw_counts(adata[:, gene])
         if issparse(x):
             x = x.toarray().flatten()
         else:
@@ -577,7 +578,7 @@ async def post_region_stats(req: RegionRequest):
             }
 
         sub = adata[sel]
-        x = sub.X
+        x = raw_counts(sub)
         counts = np.asarray(x.sum(axis=1)).ravel() if issparse(x) else np.asarray(x).sum(axis=1)
         genes = (
             np.asarray((x > 0).sum(axis=1)).ravel() if issparse(x)
