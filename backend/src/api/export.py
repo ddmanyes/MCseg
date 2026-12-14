@@ -5,6 +5,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks
 from pydantic import BaseModel
 
+from backend.src.export import LoupeSetupError
 from backend.src.utils.config import load_config, resolve_path
 from backend.src.utils.logging import set_current_stage
 
@@ -97,6 +98,8 @@ async def _run_loupe(config: dict, req: ExportRequest):
             ),
         )
         _loupe_status = {"status": "done", "progress": 1.0, "message": "Loupe 匯出完成"}
+    except LoupeSetupError as exc:
+        _loupe_status = {"status": "error", "progress": 0.0, "message": str(exc)}
     except Exception as e:
         logger.error(f"Loupe 匯出失敗：{e}", exc_info=True)
         _loupe_status = {"status": "error", "progress": 0.0, "message": "Loupe 匯出失敗，請查閱 log"}

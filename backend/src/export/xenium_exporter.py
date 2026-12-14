@@ -149,6 +149,9 @@ class XeniumExporter:
         if adata is None:
             raise RuntimeError(f"無法載入 AnnData: {h5ad_path}")
 
+        from backend.src.utils.counts import raw_counts
+        adata.X = raw_counts(adata)
+
         # 3. 載入多邊形並建立 ID 重映射
         sd_shapes, sd_table, id_remap = self._load_polygons_and_table(adata)
 
@@ -1364,6 +1367,10 @@ class XeniumExporter:
             ram_threshold_gb=self.ram_threshold_gb,
         )
         logger.info("spatialdata_xenium_explorer.write() 完成。")
+
+        if sd_table is not None:
+            from backend.src.export.xenium_counts import verify_cell_totals
+            verify_cell_totals(out_xenium_dir / "cell_feature_matrix.zarr.zip", sd_table)
 
         # 6. 修補 experiment.xenium pixel_size Bug
         # spatialdata_xenium_explorer 有已知 bug：write() 寫出的 experiment.xenium

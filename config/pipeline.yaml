@@ -62,6 +62,7 @@ alignment:                  # bins → 分割影像 的座標對位（Stage 2 �
   estimated_error: null
 
 rna_counting:
+  roi_coordinate_mode: round   # floor + dilation_px: 0 重現封存 ROI 15 的 bin 歸屬規則
   dilation_px: 6            # 1.64 µm — xenium_he_seg PQ=0.432 最佳參數
 
 analysis:

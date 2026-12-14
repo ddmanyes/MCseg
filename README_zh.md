@@ -165,6 +165,12 @@ uv run msseg-segment --help
 
 設定檔位於 [`config/pipeline.yaml`](config/pipeline.yaml) 與 [`config/profiles/`](config/profiles/)。組織設定檔提供起始值，pipeline 與執行時設定可能覆寫這些數值。每份資料都應檢查最終遮罩與實際生效參數。
 
+### ROI 計數與匯出
+
+ROI 預設使用最近的像素，恰好在中點時取偶數。要重現封存的 CRC ROI 15 bin 歸屬，請使用**封存遮罩**，並設定 `rna_counting.roi_coordinate_mode: floor` 和 `rna_counting.dilation_px: 0`。取整選項只影響 ROI 計數。每個 ROI 的 `cellpose_cells.h5ad` 都會在 `uns["rna_counting"]` 記錄實際設定。
+
+空間表現圖、選區統計及瀏覽器匯出優先讀取 `layers["counts"]`。缺少此層時，`X` 必須是非負整數原始計數。首次匯出 Loupe 前，請在專案終端機執行 `uv run python -c "import loupepy; loupepy.setup()"` 並閱讀 10x 授權條款。Apple Silicon 執行 Intel 版 macOS 轉換器需要 Rosetta 2。
+
 ### 模型實作
 
 MCseg 的多輪整合分割使用 **Cellpose `cpsam`**。各輪差異在影像表示、直徑與細胞機率閾值（cell-probability threshold），並非混合不同模型家族。七輪配置包含三輪不同直徑、一輪 hematoxylin 輸入，以及三輪額外 `cpsam` 推論。[`_load_primary_model`](backend/src/segmentation/cellpose_runner.py) 載入器會在執行紀錄中寫入實際模型權重路徑。
